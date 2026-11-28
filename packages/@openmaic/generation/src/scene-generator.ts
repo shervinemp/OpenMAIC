@@ -1876,10 +1876,18 @@ async function generateActivityContent(
     }
 
     recordSceneDepthReport(outline.id, depthReport);
-    log.error(
-      `Activity depth contract not met for "${outline.title}" after ${maxAttempts} attempts: ${depthReport.findings.join('; ')}`,
+    recordSceneDepthSummary(outline.id, {
+      reworked: true,
+      attempts: attempt,
+      findings: depthReport.findings.map((finding) => `activity depth: ${finding}`),
+    });
+    // Consistent with the slide path: a depth finding is a quality signal, not
+    // missing content. Discarding a usable activity here made the outer job
+    // retry the same outline forever, so keep it and surface the debt in QA.
+    log.warn(
+      `Activity depth contract still unmet for "${outline.title}" after ${maxAttempts} attempts; keeping generated content: ${depthReport.findings.join('; ')}`,
     );
-    return null;
+    return normalized.content;
   }
 
   return null;
@@ -2102,10 +2110,18 @@ async function generateQuizContent(
       }
     }
 
-    log.error(
-      `Quiz depth contract not met for "${outline.title}" after ${maxAttempts} attempts: ${depthReport.findings.join('; ')}`,
+    recordSceneDepthSummary(outline.id, {
+      reworked: true,
+      attempts: attempt,
+      findings: depthReport.findings.map((finding) => `quiz depth: ${finding}`),
+    });
+    // Same rule as slides: do not throw away a usable quiz because a citation
+    // floor was missed. The outer job cannot heal it by re-running the same
+    // prompt, so keep the content and let the audit report the finding.
+    log.warn(
+      `Quiz depth contract still unmet for "${outline.title}" after ${maxAttempts} attempts; keeping generated content: ${depthReport.findings.join('; ')}`,
     );
-    return null;
+    return finalizeQuestions(questions);
   }
 
   return null;
@@ -2359,9 +2375,11 @@ async function generateValidatedStructured<T>(
 
     // Grounding repair: re-attribute misattributed markers to the source that
     // actually supports each claim, then re-validate with the SAME contract.
-    // It is not a bypass — a payload that still fails is rejected below.
+    // It is not a bypass — a payload that still fails is kept with a finding.
+    let finalPayload: T & object = payload;
     if (options.retrievalContext) {
       const grounded = groundPayloadCitations(payload, options.retrievalContext);
+      finalPayload = grounded as T & object;
       const groundedReport = validate(grounded);
       if (groundedReport.adequate) {
         recordSceneDepthSummary(outline.id, {
@@ -2374,10 +2392,15 @@ async function generateValidatedStructured<T>(
       }
     }
 
-    log.error(
-      `Specialized depth contract not met for "${outline.title}" after ${maxAttempts} attempts: ${depthReport.findings.join('; ')}`,
+    recordSceneDepthSummary(outline.id, {
+      reworked: true,
+      attempts: attempt,
+      findings: depthReport.findings.map((finding) => `specialized depth: ${finding}`),
+    });
+    log.warn(
+      `Specialized depth contract still unmet for "${outline.title}" after ${maxAttempts} attempts; keeping generated content: ${depthReport.findings.join('; ')}`,
     );
-    return null;
+    return finalPayload;
   }
 
   return null;
