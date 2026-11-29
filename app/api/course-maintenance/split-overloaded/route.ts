@@ -1,7 +1,11 @@
 import { apiError, apiSuccess } from '@/lib/server/api-response';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { isMaintenanceUnauthorized } from '@/lib/server/maintenance-auth';
-import { planSceneSplit, reflowSceneRows } from '@/lib/maintenance/split-overloaded-scene';
+import {
+  planSceneSplit,
+  planSceneSplitIntoParts,
+  reflowSceneRows,
+} from '@/lib/maintenance/split-overloaded-scene';
 import { explodeWallRows } from '@/lib/maintenance/layout-relayout';
 import { validateSlidePlacement } from '@openmaic/dsl';
 
@@ -87,13 +91,26 @@ export async function POST(request: Request): Promise<Response> {
         { ...document, scenes: nextScenes.map((s, i) => (i === index ? unwrapped : s)) } as never,
         String(target.id),
       );
-      if (!plan) {
+      if (plan) {
+        nextScenes[index] = plan.scene;
+        nextScenes.push(plan.continuation);
+        outlines.push(plan.continuationOutline);
+        split.push(String(target.id));
+        continue;
+      }
+      // A two-way split still overflows on very dense slides. Partition into
+      // as many parts as fit instead of skipping the slide forever.
+      const parts = planSceneSplitIntoParts(
+        { ...document, scenes: nextScenes.map((s, i) => (i === index ? unwrapped : s)) } as never,
+        String(target.id),
+      );
+      if (!parts) {
         skipped.push(String(target.id));
         continue;
       }
-      nextScenes[index] = plan.scene;
-      nextScenes.push(plan.continuation);
-      outlines.push(plan.continuationOutline);
+      nextScenes[index] = parts.scene;
+      nextScenes.push(...parts.continuations);
+      outlines.push(...parts.continuationOutlines);
       split.push(String(target.id));
     }
 

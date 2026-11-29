@@ -165,3 +165,97 @@ export function planSceneSplit(
   };
   return { scene: first, continuation, continuationOutline };
 }
+
+export interface MultiSceneSplit {
+  scene: Record<string, unknown>;
+  continuations: Array<Record<string, unknown>>;
+  continuationOutlines: Array<Record<string, unknown>>;
+}
+
+/**
+ * Split a slide into as many continuation parts as its rows need. A two-way
+ * split is not enough for very dense slides: each half can still overflow the
+ * canvas, and the old planner then skipped the slide forever. Rows are packed
+ * greedily into parts that each fit, with one fresh outline per part.
+ */
+export function planSceneSplitIntoParts(
+  document: { outline?: unknown; scenes?: Array<Record<string, unknown>> },
+  sceneId: string,
+  maxParts = 5,
+): MultiSceneSplit | null {
+  const scene = (document.scenes ?? []).find((entry) => entry.id === sceneId);
+  if (!scene || scene.type !== 'slide') return null;
+  const canvas = (scene.content as { canvas?: Canvas } | undefined)?.canvas;
+  if (!canvas || !Array.isArray(canvas.elements)) return null;
+  const viewportSize = Number(canvas.viewportSize) || 1000;
+  const viewportRatio = Number(canvas.viewportRatio) || 0.5625;
+  const canvasHeight = Math.round(viewportSize * viewportRatio);
+  const capacity = canvasHeight - HEADING_MARGIN - BOTTOM_MARGIN + 10;
+  const rows = canvas.elements
+    .filter((element) => element.type === 'text')
+    .sort((a, b) => Number(a.top) - Number(b.top));
+  if (rows.length < 2) return null;
+
+  const chunks: Array<Array<Record<string, unknown>>> = [];
+  let used = 0;
+  for (const row of rows) {
+    const cost = rowHeight(row) + 10;
+    if (chunks.length > 0 && used + cost > capacity) {
+      chunks.push([]);
+      used = 0;
+    }
+    if (chunks.length === 0) chunks.push([]);
+    chunks[chunks.length - 1]!.push(row);
+    used += cost;
+  }
+  if (chunks.length < 2 || chunks.length > maxParts) return null;
+  if (chunks.some((chunk) => chunk.length === 0)) return null;
+  const packed = chunks.map((chunk) => packElements(chunk, canvasHeight));
+  if (packed.some((part) => !part)) return null;
+
+  const outlines =
+    ((document.outline as { outlines?: Array<Record<string, unknown>> } | undefined)?.outlines ??
+      []) as Array<Record<string, unknown>>;
+  const outline = outlines.find(
+    (entry) => String(entry.id) === String((scene as { outlineId?: string }).outlineId),
+  );
+  const baseTitle = String(outline?.title ?? (scene as { title?: string }).title ?? 'Slide');
+  const order = Number(scene.order) || 0;
+  const outlineOrder = Number(outline?.order) || order;
+  const decoratives = canvas.elements.filter((element) => element.type !== 'text');
+
+  const first: Record<string, unknown> = {
+    ...scene,
+    content: {
+      ...(scene.content as Record<string, unknown>),
+      canvas: { ...canvas, elements: [...decoratives, ...packed[0]!] },
+    },
+  };
+  const continuations: Array<Record<string, unknown>> = [];
+  const continuationOutlines: Array<Record<string, unknown>> = [];
+  for (let i = 1; i < packed.length; i += 1) {
+    const id = nanoid(10);
+    const fraction = (i + 1) / (packed.length + 1);
+    const title = `${baseTitle} (continued${i > 1 ? ` ${i}` : ''})`;
+    continuations.push({
+      ...scene,
+      id: nanoid(10),
+      stageId: scene.stageId,
+      outlineId: id,
+      order: order + fraction,
+      title,
+      content: {
+        ...(scene.content as Record<string, unknown>),
+        canvas: { ...canvas, elements: [...packed[i]!] },
+      },
+    });
+    continuationOutlines.push({
+      ...(outline ?? {}),
+      id,
+      title,
+      order: outlineOrder + fraction,
+      type: 'slide',
+    });
+  }
+  return { scene: first, continuations, continuationOutlines };
+}
